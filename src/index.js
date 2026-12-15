@@ -1,18 +1,83 @@
 import "dotenv/config";
+
 import { appendFileSync, mkdirSync } from "node:fs";
-import { Client, GatewayIntentBits, Partials, REST, Routes, SlashCommandBuilder, ModalBuilder, TextInputBuilder, TextInputStyle, ActionRowBuilder, EmbedBuilder, ButtonBuilder, ButtonStyle, InteractionContextType, AttachmentBuilder, StringSelectMenuBuilder, MessageFlags } from "discord.js";
+
+
+
+//Discrod JS library import
+import { Client, 
+  GatewayIntentBits, 
+  Partials, 
+  REST, 
+  Routes, 
+  SlashCommandBuilder, 
+  ModalBuilder, 
+  TextInputBuilder, 
+  TextInputStyle, 
+  ActionRowBuilder, 
+  EmbedBuilder, 
+  ButtonBuilder, 
+  ButtonStyle, 
+  InteractionContextType, 
+  AttachmentBuilder, 
+  StringSelectMenuBuilder, 
+  MessageFlags 
+} from "discord.js";
+
+
+
+
+
 import { db, now, log, getSetting, setSetting } from "./db.js";
+
 import { currentPeriod, ticketCount, processWeeks, salaryConfig, periodDue } from "./weekly.js";
+
 import { salary } from "./salary.js";
+
 import { loadToken, rememberToken } from "./token.js";
+
 import { hasModeratorRole } from "./access.js";
+
 import { colors, coins, reportResult, formatMessage, brandedEmbed } from "./messages.js";
+
 import { helpEmbeds } from "./help.js";
 
+//defines import (commands)
+import { 
+  commands, 
+  ownerId,
+  moderatorRoleId
+} from "./defines.js";
+//base functions import
+import { 
+  sendReply, 
+  updateInteraction, 
+  editInteraction, 
+  isExpiredInteractionError,
+  steamUrl,
+  periodStart,
+  //reportPreview
+} from "./Core.js";
+//Async import function, но будто бы правильнее их разделить по смыслку работы, а не по принципу)
+import {
+  replyIfPossible,
+  safeShowModal
+
+} from "./utilsdiscord.js";
+//Models (SQL functions)
+import {
+  isStaff,
+  isModerator
+} from "./models.js"
+
+//Configs
 const env = process.env;
 
 mkdirSync("logs", { recursive: true });
 const logFile = "logs/bot.log";
+
+
+//Logger and exeption
 const writeLog = (level, values) => {
   const line = `[${new Date().toISOString()}] [${level}] ${values.map(value => {
     if (value instanceof Error) return value.stack || value.message;
@@ -21,6 +86,7 @@ const writeLog = (level, values) => {
   }).join(" ")}\n`;
   try { appendFileSync(logFile, line, "utf8"); } catch {}
 };
+
 for (const level of ["log", "warn", "error"]) {
   const original = console[level].bind(console);
   console[level] = (...values) => {
@@ -28,6 +94,7 @@ for (const level of ["log", "warn", "error"]) {
     original(...values);
   };
 }
+
 process.on("unhandledRejection", reason => {
   console.error("Необработанная ошибка Promise", reason);
 });
@@ -35,9 +102,15 @@ process.on("uncaughtException", error => {
   console.error("Необработанная ошибка процесса", error);
 });
 
-const ownerId = "921387977261850625";
-const moderatorRoleId = env.MODERATOR_ROLE_ID;
+
+
+
+
+
+//Initilization client
 const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, GatewayIntentBits.DirectMessages], partials: [Partials.Channel] });
+
+//exception
 client.on("error", error => {
   if (isExpiredInteractionError(error)) {
     console.warn(`Discord отклонил просроченное взаимодействие (${error.code}).`);
@@ -45,6 +118,8 @@ client.on("error", error => {
   }
   console.error("Ошибка Discord-клиента:", error);
 });
+
+/*
 client.on("messageCreate", async message => {
   if (message.author.bot || message.author.id === ownerId || !message.channel?.isDMBased()) return;
   const content = message.content?.trim() || "[сообщение без текста]";
@@ -55,73 +130,16 @@ client.on("messageCreate", async message => {
     const owner = await client.users.fetch(ownerId);
     await owner.send({embeds:[brandedEmbed({color:colors.primary,title:"📩 Новое сообщение боту",description:"## Входящее обращение\n\n" + details,author:{name:message.author.tag,iconURL:message.author.displayAvatarURL({extension:"png",size:128})},footer:`Входящее обращение • ID ${message.id}`})]});
   } catch (error) { console.error("Не удалось переслать сообщение владельцу:", error); }
-});
+});*/
 
-const commands = [
-  new SlashCommandBuilder().setName("help").setDescription("Справка по командам бота").setContexts(InteractionContextType.BotDM),
-  new SlashCommandBuilder().setName("overview").setDescription("Текущий итог по модераторам").setContexts(InteractionContextType.BotDM),
-  new SlashCommandBuilder().setName("audit").setDescription("Журнал действий за последние 90 дней").setContexts(InteractionContextType.BotDM),
-  new SlashCommandBuilder().setName("export").setDescription("Получить CSV с итогами недели").setContexts(InteractionContextType.BotDM).addStringOption(o => o.setName("period").setDescription("Начало периода в ISO, для последней недели оставьте пустым")),
-  new SlashCommandBuilder().setName("export_staff").setDescription("CSV по модераторам и закрытым тикетам").setContexts(InteractionContextType.BotDM).addStringOption(o => o.setName("period").setDescription("Начало периода в ISO, по умолчанию текущий")),
-  new SlashCommandBuilder().setName("export_reports").setDescription("Получить CSV со всеми тикетами").setContexts(InteractionContextType.BotDM).addStringOption(o => o.setName("period").setDescription("Начало периода в ISO, для текущего периода оставьте пустым")).addStringOption(o => o.setName("user_id").setDescription("Discord ID сотрудника, необязательно")),
-  new SlashCommandBuilder().setName("close_ticket").setDescription("Заполнить отчёт и закрыть текущую ветку").setContexts(InteractionContextType.Guild),
-  new SlashCommandBuilder().setName("menu").setDescription("Открыть личное меню бота").setContexts(InteractionContextType.BotDM),
-  new SlashCommandBuilder().setContexts(InteractionContextType.BotDM).setName("approve").setDescription("Подтвердить регистрацию модератора").addStringOption(o => o.setName("user_id").setDescription("Discord ID модератора").setRequired(true)),
-  new SlashCommandBuilder().setContexts(InteractionContextType.BotDM).setName("settings").setDescription("Настройки бота для владельца").addStringOption(o => o.setName("option").setDescription("Изменить настройку или посмотреть").setRequired(true).addChoices({name:"Показать",value:"show"},{name:"Роль модератора",value:"moderator_role_id"},{name:"Сервер",value:"guild_id"},{name:"Время закрытия, час МСК",value:"close_hour"},{name:"Оклад",value:"salary_base"},{name:"Норма тикетов",value:"salary_norm"},{name:"Премия за норму",value:"salary_norm_bonus"},{name:"За тикет сверх нормы",value:"salary_extra_rate"},{name:"Штраф за предупреждение",value:"salary_warning_penalty"},{name:"Минимум зарплаты",value:"salary_minimum"},{name:"Выплата при нуле тикетов",value:"salary_zero_tickets"})).addStringOption(o => o.setName("value").setDescription("Новое значение")),
-  new SlashCommandBuilder().setContexts(InteractionContextType.BotDM).setName("manage").setDescription("Управление модератором для Staff").addStringOption(o => o.setName("action").setDescription("Действие").setRequired(true).addChoices({name:"Статистика",value:"stats"},{name:"Добавить тикеты",value:"tickets"},{name:"Предупреждения",value:"warnings"},{name:"Инактив",value:"inactive"},{name:"Вернуть",value:"active"},{name:"Изменить SteamID64",value:"steam"},{name:"Отменить отчёт",value:"cancel"},{name:"Открыть отчёт",value:"report"})).addStringOption(o => o.setName("target").setDescription("Discord ID сотрудника или ID отчёта").setRequired(true)).addStringOption(o => o.setName("value").setDescription("Значение")).addStringOption(o => o.setName("reason").setDescription("Причина")),
-  new SlashCommandBuilder().setContexts(InteractionContextType.BotDM).setName("staff").setDescription("Назначить или снять Staff").addStringOption(o => o.setName("user_id").setDescription("Discord ID сотрудника").setRequired(true)).addBooleanOption(o => o.setName("access").setDescription("Выдать доступ").setRequired(true)),
-  new SlashCommandBuilder().setContexts(InteractionContextType.BotDM).setName("broadcast").setDescription("Создать новость для рассылки модераторам")
-  ,new SlashCommandBuilder().setContexts(InteractionContextType.BotDM).setName("health").setDescription("Показать состояние бота и расчёта")
-  ,new SlashCommandBuilder().setContexts(InteractionContextType.BotDM).setName("preview_salary").setDescription("Предварительный расчёт зарплаты за текущую неделю")
-].map(c => c.toJSON());
 
-function sendReply(interaction, payload) {
-  return interaction.reply(formatMessage(payload));
+
+function reportPreview(data) { 
+  return new EmbedBuilder().setTitle("Предпросмотр отчёта").addFields({name:"Тип",value:data.type === "unban" ? "Разблокировка" : "Своя тема"},{name:"Тема",value:data.topic},{name:"Что произошло",value:data.problem || "—"},{name:"Что сделано",value:data.details},{name:"SteamID64 игрока",value:data.steam64 || "Не указан"},{name:"Ветка",value:data.url}).setColor(0x5865f2); 
 }
 
-function updateInteraction(interaction, payload) {
-  return interaction.update(formatMessage(payload, { clearContent: true }));
-}
+//
 
-function editInteraction(interaction, payload) {
-  return interaction.editReply(formatMessage(payload, { clearContent: true }));
-}
-
-async function safeShowModal(interaction, modal) {
-  try {
-    return await interaction.showModal(modal);
-  } catch (error) {
-    console.error(`Не удалось открыть форму для взаимодействия ${interaction.id}`, error);
-    await replyIfPossible(interaction, {
-      content: isExpiredInteractionError(error)
-        ? "Кнопка устарела. Нажмите её ещё раз."
-        : "Не удалось открыть форму. Попробуйте ещё раз.",
-      flags: MessageFlags.Ephemeral
-    }).catch(logError => console.error("Не удалось сообщить об ошибке формы", logError));
-  }
-}
-
-function isExpiredInteractionError(error) {
-  return error?.code === 10062 || error?.code === 50083;
-}
-
-async function replyIfPossible(interaction, payload) {
-  if (interaction.replied || interaction.deferred) return;
-  try {
-    await sendReply(interaction, payload);
-  } catch (error) {
-    if (!isExpiredInteractionError(error)) throw error;
-    console.warn(`Взаимодействие ${interaction.id} уже недоступно (${error.code}).`);
-  }
-}
-
-function isStaff(interaction) { return interaction.user.id === ownerId || Boolean(db.prepare("SELECT 1 FROM staff WHERE discord_id=?").get(interaction.user.id)); }
-async function isModerator(interaction) {
-  return hasModeratorRole(interaction, getSetting("moderator_role_id", moderatorRoleId));
-}
-function steamUrl(value) { return `https://steamcommunity.com/profiles/${value}`; }
-function periodStart() { return currentPeriod(); }
-function reportPreview(data) { return new EmbedBuilder().setTitle("Предпросмотр отчёта").addFields({name:"Тип",value:data.type === "unban" ? "Разблокировка" : "Своя тема"},{name:"Тема",value:data.topic},{name:"Что произошло",value:data.problem || "—"},{name:"Что сделано",value:data.details},{name:"SteamID64 игрока",value:data.steam64 || "Не указан"},{name:"Ветка",value:data.url}).setColor(0x5865f2); }
 
 function setupPanel() {
   const server = getSetting("guild_id", env.GUILD_ID || "не выбран");
@@ -148,6 +166,8 @@ function setupPanel() {
   return {embeds:[card],components:[controls,more]};
 }
 
+
+
 function picker(kind, entries, page) {
   const totalPages = Math.max(1, Math.ceil(entries.length / 25));
   page = Math.max(0, Math.min(page, totalPages - 1));
@@ -162,17 +182,24 @@ function picker(kind, entries, page) {
   return {content:`Страница ${page + 1} из ${totalPages}`,components:rows};
 }
 
+
+
 function setupInput(id, label, value = "") {
   const input = new TextInputBuilder().setCustomId(id).setLabel(label).setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(20);
   if (value !== "") input.setValue(String(value));
   return new ActionRowBuilder().addComponents(input);
 }
 
+
+
+
 function pendingConfirmation(actorId, payload, description) {
   const row = db.prepare("INSERT INTO pending_actions(actor_id,payload,created_at) VALUES(?,?,?)").run(actorId,JSON.stringify(payload),now());
   const button = new ButtonBuilder().setCustomId(`confirm_manage:${row.lastInsertRowid}`).setLabel("Подтвердить").setStyle(ButtonStyle.Success);
   return {content:description,components:[new ActionRowBuilder().addComponents(button)],flags:MessageFlags.Ephemeral};
 }
+
+
 
 function makeReportModal(type, id = "", report = null) {
   const unban = type === "unban";
@@ -186,6 +213,10 @@ function makeReportModal(type, id = "", report = null) {
   if (!unban) modal.addComponents(new ActionRowBuilder().addComponents(problem));
   return modal.addComponents(new ActionRowBuilder().addComponents(details),new ActionRowBuilder().addComponents(steam));
 }
+
+
+
+
 
 client.once("clientReady", async () => {
   const rest = new REST({ version: "10" }).setToken(client.token);
@@ -210,6 +241,10 @@ client.once("clientReady", async () => {
   await tick();
   setInterval(tick, 60000);
 });
+
+
+
+
 
 client.on("interactionCreate", async interaction => {
   try {
